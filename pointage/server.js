@@ -7,7 +7,21 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { TYPES, dayKey, parisToTs, nextTypes, computeDay } = require('./lib');
 
+// Fichier .env facultatif à côté de server.js (lignes CLE=valeur), utile pour un service Windows.
+const envFile = path.join(__dirname, '.env');
+if (fs.existsSync(envFile)) {
+  for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^(["'])(.*)\1$/, '$2');
+  }
+}
+
 const PORT = Number(process.env.PORT) || 3000;
+// Jours (0 = dimanche ... 6 = samedi) où l'arrivée automatique est acceptée. Défaut : lundi à vendredi.
+const AUTO_DAYS = (process.env.AUTO_DAYS || '1,2,3,4,5').split(',').map(Number);
+const weekdayFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Paris', weekday: 'short' });
+const WEEKDAY = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'pointage.json');
 const PUBLIC = path.join(__dirname, 'public');
 
@@ -104,7 +118,7 @@ function monthReport(month) {
       evs.sort((a, b) => a.ts - b.ts);
       return {
         day, ...computeDay(evs),
-        events: evs.map(e => ({ id: e.id, type: e.type, time: fmtTime.format(new Date(e.ts)), manual: !!e.manual, reason: e.reason || '' })),
+        events: evs.map(e => ({ id: e.id, type: e.type, time: fmtTime.format(new Date(e.ts)), manual: !!e.manual, auto: !!e.auto, reason: e.reason || '' })),
       };
     });
     return { userId: u.id, name: u.name, active: u.active, totalMin: days.reduce((s, d) => s + d.workMin, 0), days };
@@ -166,6 +180,21 @@ async function route(req, res) {
     return send(res, 201, { ok: true, ts, type });
   }
 
+  // Arrivée automatique, appelée par le poste de travail à l'ouverture de session Windows.
+  // Elle n'enregistre rien si la journée a déjà un pointage (redémarrage en cours de journée).
+  if (m === 'POST' && p === '/api/auto-arrival') {
+    const { token } = await readBody(req);
+    const h = typeof token === 'string' && token.length >= 20 ? sha256(token) : null;
+    const user = h && db.users.find(u => u.active && u.tokenHash && crypto.timingSafeEqual(Buffer.from(u.tokenHash), Buffer.from(h)));
+    if (!user) throw new HttpError(403, 'Jeton invalide');
+    const ts = Date.now();
+    if (!AUTO_DAYS.includes(WEEKDAY[weekdayFmt.format(new Date(ts))])) return send(res, 200, { recorded: false, reason: 'jour non travaillé' });
+    if (dayEvents(user.id, dayKey(ts)).length) return send(res, 200, { recorded: false, reason: 'déjà pointé aujourd\'hui' });
+    db.events.push({ id: newId(), userId: user.id, type: 'arrivee', ts, auto: true });
+    save();
+    return send(res, 201, { recorded: true, ts });
+  }
+
   // Côté administration
   if (p.startsWith('/api/admin/')) {
     if (!requireAdmin(req, res)) return;
@@ -187,6 +216,13 @@ async function route(req, res) {
       if (body.pin !== undefined) setPin(user, body.pin);
       if (typeof body.active === 'boolean') user.active = body.active;
       save(); return send(res, 200, { ok: true });
+    }
+    if (m === 'POST' && (mm = p.match(/^\/api\/admin\/users\/(\w+)\/token$/))) {
+      const user = db.users.find(u => u.id === mm[1]);
+      if (!user) throw new HttpError(404, 'Salarié inconnu');
+      const token = crypto.randomBytes(24).toString('base64url'); // affiché une seule fois, seul son hachage est conservé
+      user.tokenHash = sha256(token); save();
+      return send(res, 200, { token });
     }
     if (m === 'GET' && p === '/api/admin/report') return send(res, 200, monthReport(url.searchParams.get('month') || ''));
     if (m === 'GET' && p === '/api/admin/export.csv') {

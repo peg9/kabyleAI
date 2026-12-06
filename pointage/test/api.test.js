@@ -6,6 +6,7 @@ const path = require('node:path');
 
 process.env.DATA_FILE = path.join(os.tmpdir(), `pointage-test-${process.pid}.json`);
 process.env.ADMIN_PASSWORD = 'secret-test';
+process.env.AUTO_DAYS = '0,1,2,3,4,5,6';
 const { server } = require('../server');
 
 let base;
@@ -72,4 +73,28 @@ test('blocage après 5 codes faux', async () => {
   let last;
   for (let i = 0; i < 6; i++) last = await call('POST', '/api/punch', { userId: id, pin: '9999', type: 'arrivee' });
   assert.strictEqual(last.status, 429);
+});
+
+test('arrivée automatique : jeton, idempotence, journée déjà pointée', async () => {
+  const created = await call('POST', '/api/admin/users', { name: 'Poste Auto', pin: '4321' }, true);
+  const id = created.body.id;
+  assert.strictEqual((await call('POST', '/api/auto-arrival', { token: 'x'.repeat(30) })).status, 403);
+  const { body: { token } } = await call('POST', `/api/admin/users/${id}/token`, null, true);
+  assert.ok(token.length >= 20);
+
+  const first = await call('POST', '/api/auto-arrival', { token });
+  assert.strictEqual(first.status, 201);
+  assert.strictEqual(first.body.recorded, true);
+  const again = await call('POST', '/api/auto-arrival', { token });
+  assert.strictEqual(again.body.recorded, false);   // redémarrage en cours de journée : rien de plus
+
+  const st = await call('GET', `/api/status?userId=${id}`);
+  assert.deepStrictEqual(st.body.allowed, ['pause_debut', 'depart']);   // la suite se pointe normalement
+  const month = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date()).slice(0, 7);
+  const rep = (await call('GET', `/api/admin/report?month=${month}`, null, true)).body.find(r => r.userId === id);
+  assert.strictEqual(rep.days[0].events[0].auto, true);
+
+  // nouveau jeton : l'ancien est révoqué
+  await call('POST', `/api/admin/users/${id}/token`, null, true);
+  assert.strictEqual((await call('POST', '/api/auto-arrival', { token })).status, 403);
 });

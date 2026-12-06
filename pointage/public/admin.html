@@ -49,6 +49,12 @@
   </div>
 </section>
 
+<section id="tok-box" hidden>
+  <h2>Arrivée automatique : poste de <span id="tok-name"></span></h2>
+  <p class="mute">Ce jeton ne sera plus affichable après fermeture de la page. Sur le poste du salarié, ouvrez PowerShell dans le dossier des scripts et exécutez :</p>
+  <input id="tok-cmd" readonly size="90" onclick="this.select()"><input id="tok-val" type="hidden">
+</section>
+
 <section>
   <h2>Salariés</h2>
   <div class="row">
@@ -87,7 +93,7 @@ async function loadReport() {
     for (const d of r.days) {
       const evs = el('td');
       for (const e of d.events) {
-        const s = el('span', { className: e.manual ? 'man' : '', title: e.reason, textContent: TYPE[e.type] + ' ' + e.time + (e.manual ? '*' : '') + ' ' });
+        const s = el('span', { className: e.manual ? 'man' : '', title: e.reason, textContent: TYPE[e.type] + ' ' + e.time + (e.manual ? '*' : '') + (e.auto ? ' (auto)' : '') + ' ' });
         const x = el('button', { textContent:'x', title:'Supprimer ce pointage' });
         x.onclick = guard(async () => {
           const reason = prompt('Motif de la suppression :'); if (!reason) return;
@@ -115,7 +121,15 @@ async function loadUsers() {
       const p = prompt('Nouveau code (4 à 8 chiffres) pour ' + u.name); if (!p) return;
       await api('/api/admin/users/' + u.id, { method:'PATCH', body:{ pin:p } }); say('Code modifié', 'ok');
     });
-    t.append(el('tr', {}, el('td', { textContent:u.name }), el('td', { textContent: u.active ? 'actif' : 'inactif' }), el('td', {}, toggle, ' ', pin)));
+    const tok = el('button', { textContent:'Jeton du poste' });
+    tok.onclick = guard(async () => {
+      if (!confirm('Générer un nouveau jeton pour ' + u.name + ' ? L\'ancien cessera de fonctionner.')) return;
+      const { token } = await api('/api/admin/users/' + u.id + '/token', { method:'POST' });
+      $('tok-name').textContent = u.name; $('tok-val').value = token; $('tok-cmd').value =
+        '.\\installer-poste.ps1 -Serveur ' + location.origin + ' -Jeton ' + token;
+      $('tok-box').hidden = false; $('tok-box').scrollIntoView();
+    });
+    t.append(el('tr', {}, el('td', { textContent:u.name }), el('td', { textContent: u.active ? 'actif' : 'inactif' }), el('td', {}, toggle, ' ', pin, ' ', tok)));
   }
 }
 
