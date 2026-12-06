@@ -1,0 +1,9 @@
+{
+  "name": "pointage",
+  "version": "1.0.0",
+  "description": "Pointage arrivée / déjeuner / départ, sans dépendance",
+  "private": true,
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "test": "node --test test/lib.test.js test/api.test.js" },
+  "engines": { "node": ">=20" }
+}

@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pointage</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#1c2430; --mute:#6b7685; --line:#dde1e7; --ok:#1f7a4d; --warn:#b4531a; --bad:#b3261e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--ink); display:grid; place-items:start center; min-height:100vh; padding:24px 12px; }
+  main { width:100%; max-width:440px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:24px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  #clock { font-size:40px; font-variant-numeric:tabular-nums; margin:0 0 20px; color:var(--mute); }
+  label { display:block; font-size:14px; color:var(--mute); margin:12px 0 4px; }
+  select, input { width:100%; font:inherit; padding:12px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  .buttons { display:grid; grid-template-columns:1fr; gap:10px; margin-top:20px; }
+  button { font:inherit; font-size:18px; padding:16px; border:0; border-radius:10px; color:#fff; cursor:pointer; }
+  button:disabled { background:#c9cfd8 !important; cursor:not-allowed; }
+  #b-arrivee { background:var(--ok); } #b-pause { background:var(--warn); } #b-depart { background:#33415c; }
+  #msg { min-height:24px; margin-top:16px; font-weight:600; }
+  #msg.ok { color:var(--ok); } #msg.err { color:var(--bad); }
+  ul { list-style:none; padding:0; margin:16px 0 0; border-top:1px solid var(--line); }
+  li { display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  a { color:var(--mute); font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pointage</h1>
+  <div id="clock" aria-live="off"></div>
+
+  <label for="user">Salarié</label>
+  <select id="user"></select>
+
+  <label for="pin">Code personnel</label>
+  <input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" placeholder="4 à 8 chiffres">
+
+  <div class="buttons">
+    <button id="b-arrivee" data-type="arrivee">Arrivée</button>
+    <button id="b-pause">Déjeuner</button>
+    <button id="b-depart" data-type="depart">Départ</button>
+  </div>
+
+  <div id="msg" role="status"></div>
+  <ul id="today"></ul>
+  <p><a href="/admin">Administration</a></p>
+</main>
+
+<script>
+const LABELS = { arrivee:'Arrivée', pause_debut:'Début du déjeuner', pause_fin:'Retour du déjeuner', depart:'Départ' };
+const $ = (id) => document.getElementById(id);
+let allowed = [];
+
+const timeFmt = new Intl.DateTimeFormat('fr-FR', { timeZone:'Europe/Paris', hour:'2-digit', minute:'2-digit' });
+const clockFmt = new Intl.DateTimeFormat('fr-FR', { timeZone:'Europe/Paris', hour:'2-digit', minute:'2-digit', second:'2-digit' });
+setInterval(() => { $('clock').textContent = clockFmt.format(new Date()); }, 500);
+
+function say(text, kind) { const m = $('msg'); m.textContent = text; m.className = kind || ''; }
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || 'Erreur ' + r.status);
+  return body;
+}
+
+function render(status) {
+  allowed = status.allowed;
+  const pause = allowed.includes('pause_debut') ? 'pause_debut' : allowed.includes('pause_fin') ? 'pause_fin' : null;
+  $('b-arrivee').disabled = !allowed.includes('arrivee');
+  $('b-depart').disabled = !allowed.includes('depart');
+  $('b-pause').disabled = !pause;
+  $('b-pause').dataset.type = pause || '';
+  $('b-pause').textContent = pause === 'pause_fin' ? 'Retour de déjeuner' : pause === 'pause_debut' ? 'Début du déjeuner' : 'Déjeuner';
+  const ul = $('today'); ul.replaceChildren();
+  for (const e of status.events) {
+    const li = document.createElement('li');
+    li.append(Object.assign(document.createElement('span'), { textContent: LABELS[e.type] }),
+              Object.assign(document.createElement('span'), { textContent: timeFmt.format(new Date(e.ts)) }));
+    ul.append(li);
+  }
+}
+
+async function refresh() {
+  if (!$('user').value) return;
+  render(await api('/api/status?userId=' + encodeURIComponent($('user').value)));
+}
+
+async function punch(type) {
+  say('');
+  try {
+    const r = await api('/api/punch', {
+      method:'POST', headers:{ 'Content-Type':'application/json' },
+      body: JSON.stringify({ userId: $('user').value, pin: $('pin').value, type }),
+    });
+    $('pin').value = '';
+    say(LABELS[r.type] + ' enregistré à ' + timeFmt.format(new Date(r.ts)), 'ok');
+  } catch (e) { say(e.message, 'err'); }
+  await refresh();
+}
+
+for (const b of document.querySelectorAll('button')) b.addEventListener('click', () => b.dataset.type && punch(b.dataset.type));
+$('user').addEventListener('change', () => { say(''); refresh(); localStorage.setItem('pointage.user', $('user').value); });
+$('pin').addEventListener('keydown', (e) => { if (e.key === 'Enter') { const b = [...document.querySelectorAll('button')].find(x => !x.disabled); if (b) b.click(); } });
+
+(async () => {
+  const users = await api('/api/users');
+  const sel = $('user');
+  if (!users.length) { say('Aucun salarié configuré. Voir l\'administration.', 'err'); return; }
+  for (const u of users) sel.append(Object.assign(document.createElement('option'), { value:u.id, textContent:u.name }));
+  const last = localStorage.getItem('pointage.user');
+  if (users.some(u => u.id === last)) sel.value = last;
+  await refresh();
+})().catch(e => say(e.message, 'err'));
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+services:
+  pointage:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?définir ADMIN_PASSWORD dans le fichier .env}
+      TZ: Europe/Paris
+    volumes:
+      - pointage-data:/data
+volumes:
+  pointage-data:

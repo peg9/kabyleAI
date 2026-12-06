@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pointage - administration</title>
+<style>
+  :root { --line:#dde1e7; --mute:#6b7685; --bad:#b3261e; --ok:#1f7a4d; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.4 system-ui, sans-serif; color:#1c2430; background:#f5f6f8; padding:20px; }
+  h1 { font-size:20px; } h2 { font-size:16px; margin:0 0 10px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--mute); font-weight:600; font-size:13px; }
+  input, select, button { font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  button { cursor:pointer; } button.primary { background:#33415c; color:#fff; border-color:#33415c; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px; }
+  .warn { color:var(--bad); } .man { color:#b4531a; } .mute { color:var(--mute); }
+  #msg { font-weight:600; min-height:22px; } .ok { color:var(--ok); } .err { color:var(--bad); }
+  .tot { font-weight:700; }
+</style>
+</head>
+<body>
+<h1>Pointage - administration</h1>
+<div id="msg" role="status"></div>
+
+<section>
+  <h2>Heures du mois</h2>
+  <div class="row">
+    <label>Mois <input type="month" id="month"></label>
+    <a id="csv" href="#"><button type="button">Exporter en CSV</button></a>
+  </div>
+  <div id="report"></div>
+</section>
+
+<section>
+  <h2>Corriger une journée</h2>
+  <p class="mute">Toute correction est conservée avec son motif et signalée dans le rapport.</p>
+  <div class="row">
+    <select id="c-user"></select>
+    <select id="c-type">
+      <option value="arrivee">Arrivée</option><option value="pause_debut">Début déjeuner</option>
+      <option value="pause_fin">Retour déjeuner</option><option value="depart">Départ</option>
+    </select>
+    <input type="datetime-local" id="c-dt">
+    <input id="c-reason" placeholder="Motif (obligatoire)" size="30">
+    <button class="primary" id="c-add">Ajouter</button>
+  </div>
+</section>
+
+<section>
+  <h2>Salariés</h2>
+  <div class="row">
+    <input id="u-name" placeholder="Nom"><input id="u-pin" placeholder="Code 4 à 8 chiffres" inputmode="numeric" maxlength="8">
+    <button class="primary" id="u-add">Ajouter</button>
+  </div>
+  <table id="users"></table>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const TYPE = { arrivee:'Arrivée', pause_debut:'Début déj.', pause_fin:'Retour déj.', depart:'Départ' };
+const hm = (m) => Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0');
+const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+function say(t, k) { $('msg').textContent = t; $('msg').className = k || ''; }
+async function api(url, opts = {}) {
+  const r = await fetch(url, { ...opts, headers: { 'Content-Type':'application/json' }, body: opts.body && JSON.stringify(opts.body) });
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(b.error || 'Erreur ' + r.status);
+  return b;
+}
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { say(e.message, 'err'); } };
+
+async function loadReport() {
+  const month = $('month').value; if (!month) return;
+  $('csv').href = '/api/admin/export.csv?month=' + month;
+  const rep = await api('/api/admin/report?month=' + month);
+  const box = $('report'); box.replaceChildren();
+  if (!rep.some(r => r.days.length)) box.append(el('p', { className:'mute', textContent:'Aucun pointage ce mois-ci.' }));
+  for (const r of rep) {
+    if (!r.days.length) continue;
+    const t = el('table');
+    t.append(el('tr', {}, el('th', { colSpan:6, textContent:r.name + ' - total ' + hm(r.totalMin), className:'tot' })));
+    t.append(el('tr', {}, ...['Jour', 'Pointages', 'Travail', 'Pause', '', ''].map(h => el('th', { textContent:h }))));
+    for (const d of r.days) {
+      const evs = el('td');
+      for (const e of d.events) {
+        const s = el('span', { className: e.manual ? 'man' : '', title: e.reason, textContent: TYPE[e.type] + ' ' + e.time + (e.manual ? '*' : '') + ' ' });
+        const x = el('button', { textContent:'x', title:'Supprimer ce pointage' });
+        x.onclick = guard(async () => {
+          const reason = prompt('Motif de la suppression :'); if (!reason) return;
+          await api('/api/admin/events/' + e.id, { method:'DELETE', body:{ reason } }); await loadReport();
+        });
+        evs.append(s, x, ' ');
+      }
+      t.append(el('tr', {}, el('td', { textContent:d.day }), evs, el('td', { textContent:hm(d.workMin) }),
+        el('td', { textContent:hm(d.pauseMin) }),
+        el('td', { className:'warn', textContent: d.complete ? '' : 'journée incomplète' })));
+    }
+    box.append(t);
+  }
+}
+
+async function loadUsers() {
+  const users = await api('/api/admin/users');
+  $('c-user').replaceChildren(...users.filter(u => u.active).map(u => el('option', { value:u.id, textContent:u.name })));
+  const t = $('users'); t.replaceChildren(el('tr', {}, ...['Nom', 'État', ''].map(h => el('th', { textContent:h }))));
+  for (const u of users) {
+    const toggle = el('button', { textContent: u.active ? 'Désactiver' : 'Réactiver' });
+    toggle.onclick = guard(async () => { await api('/api/admin/users/' + u.id, { method:'PATCH', body:{ active:!u.active } }); await loadUsers(); await loadReport(); });
+    const pin = el('button', { textContent:'Changer le code' });
+    pin.onclick = guard(async () => {
+      const p = prompt('Nouveau code (4 à 8 chiffres) pour ' + u.name); if (!p) return;
+      await api('/api/admin/users/' + u.id, { method:'PATCH', body:{ pin:p } }); say('Code modifié', 'ok');
+    });
+    t.append(el('tr', {}, el('td', { textContent:u.name }), el('td', { textContent: u.active ? 'actif' : 'inactif' }), el('td', {}, toggle, ' ', pin)));
+  }
+}
+
+$('u-add').onclick = guard(async () => {
+  await api('/api/admin/users', { method:'POST', body:{ name:$('u-name').value, pin:$('u-pin').value } });
+  $('u-name').value = $('u-pin').value = ''; say('Salarié ajouté', 'ok'); await loadUsers();
+});
+$('c-add').onclick = guard(async () => {
+  await api('/api/admin/events', { method:'POST', body:{ userId:$('c-user').value, type:$('c-type').value, datetime:$('c-dt').value, reason:$('c-reason').value } });
+  $('c-reason').value = ''; say('Correction enregistrée', 'ok'); await loadReport();
+});
+$('month').onchange = guard(loadReport);
+
+const now = new Date();
+$('month').value = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+guard(async () => { await loadUsers(); await loadReport(); })();
+</script>
+</body>
+</html>
